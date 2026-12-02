@@ -1,15 +1,25 @@
-name: Build Kernel
+name: Build SM8750 LKM Kernel
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish ZIP, boot.img, and SHA256SUMS as a GitHub Release"
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
       - name: Checkout Source
         uses: actions/checkout@v4
         with:
@@ -17,17 +27,18 @@ jobs:
 
       - name: Install Prerequisites
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
             libfdt-dev python3 rsync cpio lz4 kmod patch device-tree-compiler dwarves \
             git curl zip unzip zstd xz-utils ccache
 
-      - name: Install Samsung clang-r510928
+      - name: Install SM8750 Toolchain (clang-r510928)
         run: |
           mkdir -p toolchain_samsung_sm8750/kernel_platform/prebuilts
           curl -fL --retry 3 -o toolchain.tar.zst \
             https://github.com/yucca-a/sm8750-toolchain/releases/download/clang-r510928/sm8750-toolchain-clang-r510928.tar.zst
           tar --zstd -xf toolchain.tar.zst -C toolchain_samsung_sm8750/kernel_platform/prebuilts
+          rm -f toolchain.tar.zst
 
       - name: Checkout AnyKernel3
         uses: actions/checkout@v4
@@ -36,18 +47,65 @@ jobs:
           ref: s25
           path: AnyKernel3_s25
 
-      - name: Check and Build
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-sm8750-lkm-${{ github.run_id }}
+          restore-keys: |
+            ccache-sm8750-lkm-
+
+      - name: Run Repository Self-Tests
         working-directory: source
         run: |
-          ./build.sh lkm --pack --jobs 2 --check
-          ./build.sh lkm --pack --jobs 2
+          python3 scripts/test_build_entry.py
+          bash build/test_feature_integration.sh
+          python3 build/test_feature_failures.py
+          python3 build/test_rekernel_permissions.py
 
-      - name: Upload Artifacts
+      - name: Check and Build (ZIP + Samsung v4 boot.img)
+        working-directory: source
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 4G
+        run: |
+          ./build.sh lkm --pack --jobs "$(nproc)" --check
+          ./build.sh lkm --pack --jobs "$(nproc)"
+
+      - name: Compute SHA-256 Checksums
+        working-directory: source/out/lkm
+        run: |
+          sha256sum SM8750_LKM_*.zip SM8750_LKM_*_boot.img arch/arm64/boot/Image > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SM8750-lkm
+          name: SM8750-lkm-${{ github.sha }}
           if-no-files-found: error
           path: |
             source/out/lkm/arch/arm64/boot/Image
-            source/out/lkm/SM8750_*.zip
-            source/out/lkm/SM8750_*_boot.img
+            source/out/lkm/SM8750_LKM_*.zip
+            source/out/lkm/SM8750_LKM_*_boot.img
+            source/out/lkm/SHA256SUMS
+
+      - name: Publish GitHub Release (optional)
+        if: ${{ inputs.create_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: source
+        run: |
+          REL="$(cat out/lkm/include/config/kernel.release)"
+          SHORT="$(git rev-parse --short=7 HEAD)"
+          TAG="sm8750-lkm-${REL%%-*}-${SHORT}"
+          gh release create "$TAG" \
+            out/lkm/SM8750_LKM_*.zip \
+            out/lkm/SM8750_LKM_*_boot.img \
+            out/lkm/SHA256SUMS \
+            --title "SM8750 LKM ${REL}" \
+            --notes-file out/lkm/SHA256SUMS || \
+          gh release upload "$TAG" \
+            out/lkm/SM8750_LKM_*.zip \
+            out/lkm/SM8750_LKM_*_boot.img \
+            out/lkm/SHA256SUMS \
+            --clobber

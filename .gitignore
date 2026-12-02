@@ -13,3 +13,5 @@
 /.ccache/
 /.ccache_bin/
 /.resukisu-patch-state.json
+!.github/
+!.github/**
