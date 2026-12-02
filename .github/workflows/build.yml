@@ -50,3 +50,4 @@ jobs:
           path: |
             source/out/lkm/arch/arm64/boot/Image
             source/out/lkm/SM8750_*.zip
+            source/out/lkm/SM8750_*_boot.img

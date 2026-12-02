@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise real feature helpers with failed downloads and patches."""
+"""Exercise apply_features.sh guardrails and offline patch failure handling."""
 import os
 from pathlib import Path
 import subprocess
@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 SOURCE = Path(__file__).with_name('apply_features.sh')
+ROOT = SOURCE.resolve().parents[1]
 HELPERS = SOURCE.read_text().split('############################################################', 1)[0]
 
 class FeatureFailureTests(unittest.TestCase):
@@ -14,66 +15,44 @@ class FeatureFailureTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / 'bin').mkdir()
-        self.env = {**os.environ, 'CACHE':str(self.root / 'cache'), 'PATH':str(self.root / 'bin')+':'+os.environ['PATH']}
-
-    def executable(self, name, body):
-        p = self.root / 'bin' / name
-        p.write_text('#!/bin/bash\n'+body)
-        p.chmod(0o755)
+        (self.root / 'scripts').mkdir()
+        (self.root / 'scripts/check_lkm.py').write_text((ROOT / 'scripts/check_lkm.py').read_text())
+        self.env = {**os.environ}
 
     def run_shell(self, commands):
-        return subprocess.run(['bash', '-c', HELPERS+'\n'+commands, str(SOURCE)],
+        return subprocess.run(['bash', '-c', HELPERS + '\n' + commands, str(SOURCE)],
             cwd=self.root, env=self.env, text=True, capture_output=True)
 
-    def test_partial_download_not_executed(self):
-        self.executable('curl', 'while [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then shift; printf "touch executed\\n" > "$1"; break; fi; shift; done\nexit 22\n')
-        r = self.run_shell('run_setup unused bbg || die "download failed"; log "bbg ok"')
+    def test_missing_patch_fails_loudly(self):
+        r = self.run_shell('require_patch missing.patch droidspaces_kabi; log "unexpected ok"')
         self.assertNotEqual(r.returncode, 0)
-        self.assertFalse((self.root / 'executed').exists())
-        self.assertNotIn('bbg ok', r.stdout)
+        self.assertIn('Missing required patch', r.stderr)
+        self.assertNotIn('unexpected ok', r.stdout)
 
-    def test_setup_failure_propagates(self):
-        self.executable('curl', 'while [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then shift; printf "exit 7\\n" > "$1"; break; fi; shift; done\n')
-        r = self.run_shell('run_setup unused bbg || die "setup failed"; log "bbg ok"')
+    def test_bad_patch_fails_and_keeps_rej(self):
+        (self.root / 'target.txt').write_text('hello\n')
+        (self.root / 'bad.patch').write_text('--- a/target.txt\n+++ b/target.txt\n@@ -1 +1 @@\n-mismatch\n+patched\n')
+        r = self.run_shell('require_patch bad.patch test_patch')
         self.assertNotEqual(r.returncode, 0)
-        self.assertNotIn('bbg ok', r.stdout)
+        self.assertTrue((self.root / 'target.txt.rej').exists())
 
-    def test_fetch_failure_does_not_checkout_stale_source(self):
-        (self.root / 'dependency/.git').mkdir(parents=True)
-        self.executable('git', 'if [[ $* == *fetch* ]]; then exit 1; fi\ntouch checked-out\n')
-        r = self.run_shell('clone_pin unused deadbeef dependency || die "fetch failed"')
+    def test_retired_mode_rejected(self):
+        self.env['MODE'] = 'resukisu'
+        r = self.run_shell('log "unexpected"')
         self.assertNotEqual(r.returncode, 0)
-        self.assertFalse((self.root / 'checked-out').exists())
+        self.assertIn('Only lkm is maintained', r.stderr)
 
-    def test_mode_switch_requires_clean_source(self):
-        (self.root / '.resukisu-patch-state.json').write_text('{}')
-        self.env['MODE'] = 'lkm'
-        r = self.run_shell('log "unexpected success"')
+    def test_retired_flags_rejected(self):
+        self.env['APPLY_SUSFS'] = '1'
+        r = self.run_shell('log "unexpected"')
         self.assertNotEqual(r.returncode, 0)
-        self.assertNotIn('unexpected success', r.stdout)
+        self.assertIn('retired', r.stderr)
 
-    def test_missing_patch_fails(self):
-        r = self.run_shell('require_patch missing.patch required')
+    def test_legacy_root_marker_rejected(self):
+        (self.root / 'drivers/kernelsu').mkdir(parents=True)
+        r = self.run_shell('log "unexpected"')
         self.assertNotEqual(r.returncode, 0)
-
-    def test_partial_patch_keeps_rejects(self):
-        (self.root / 'one').write_text('old\n')
-        (self.root / 'two').write_text('different\n')
-        (self.root / 'change.patch').write_text('--- a/one\n+++ b/one\n@@ -1 +1 @@\n-old\n+new\n--- a/two\n+++ b/two\n@@ -1 +1 @@\n-expected\n+new\n')
-        r = self.run_shell('require_patch change.patch required')
-        self.assertNotEqual(r.returncode, 0)
-        self.assertTrue((self.root / 'two.rej').is_file())
-        self.assertIn('expected', (self.root / 'two.rej').read_text())
-
-    def test_patch_repeat_is_idempotent(self):
-        (self.root / 'one').write_text('old\n')
-        (self.root / 'change.patch').write_text('--- a/one\n+++ b/one\n@@ -1 +1 @@\n-old\n+new\n')
-        r = self.run_shell('require_patch change.patch required; require_patch change.patch required')
-        self.assertEqual(r.returncode, 0, r.stdout+r.stderr)
-        self.assertEqual((self.root / 'one').read_text(), 'new\n')
-        self.assertIn('=already', r.stdout)
-
+        self.assertIn('Legacy built-in root source', r.stderr)
 
 if __name__ == '__main__':
     unittest.main()
