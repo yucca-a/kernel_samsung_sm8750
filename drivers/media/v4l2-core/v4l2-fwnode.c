@@ -1251,6 +1251,13 @@ out_cleanup:
 }
 EXPORT_SYMBOL_GPL(__v4l2_async_register_subdev_sensor);
 
+#undef v4l2_async_register_subdev_sensor
+int v4l2_async_register_subdev_sensor(struct v4l2_subdev *sd)
+{
+	return __v4l2_async_register_subdev_sensor(sd, sd->owner);
+}
+EXPORT_SYMBOL_GPL(v4l2_async_register_subdev_sensor);
+
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Sakari Ailus <sakari.ailus@linux.intel.com>");
 MODULE_AUTHOR("Sylwester Nawrocki <s.nawrocki@samsung.com>");

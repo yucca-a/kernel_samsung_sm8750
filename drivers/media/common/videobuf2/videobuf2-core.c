@@ -2930,15 +2930,25 @@ static ssize_t __vb2_perform_fileio(struct vb2_queue *q, char __user *data, size
 	return ret;
 }
 
+#ifdef __GENKSYMS__
+size_t vb2_read(struct vb2_queue *q, char __user *data, size_t count,
+		loff_t *ppos, int nonblocking)
+#else
 ssize_t vb2_read(struct vb2_queue *q, char __user *data, size_t count,
 		 loff_t *ppos, int nonblocking)
+#endif
 {
 	return __vb2_perform_fileio(q, data, count, ppos, nonblocking, 1);
 }
 EXPORT_SYMBOL_GPL(vb2_read);
 
+#ifdef __GENKSYMS__
+size_t vb2_write(struct vb2_queue *q, const char __user *data, size_t count,
+		 loff_t *ppos, int nonblocking)
+#else
 ssize_t vb2_write(struct vb2_queue *q, const char __user *data, size_t count,
 		  loff_t *ppos, int nonblocking)
+#endif
 {
 	return __vb2_perform_fileio(q, (char __user *) data, count,
 							ppos, nonblocking, 0);

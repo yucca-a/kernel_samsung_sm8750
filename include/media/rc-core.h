@@ -156,6 +156,7 @@ struct lirc_fh {
  */
 struct rc_dev {
 	struct device			dev;
+	bool				managed_alloc;
 	const struct attribute_group	*sysfs_groups[5];
 	const char			*device_name;
 	const char			*input_phys;
